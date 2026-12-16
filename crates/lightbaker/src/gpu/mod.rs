@@ -23,7 +23,6 @@ pub struct Params {
     pub zenith: [f32; 4],
     pub horizon: [f32; 4],
     pub ground: [f32; 4],
-    pub fallback: [f32; 4],
     pub counts: [u32; 4],
     pub reach: [f32; 4],
     pub atlas: [u32; 4],

@@ -17,7 +17,6 @@ struct Params {
   zenith: vec4f,
   horizon: vec4f,
   ground: vec4f,       // rgb; w: how close a back face says a point is inside a solid (m)
-  fallback: vec4f,     // rgb: the irradiance assumed on a surface the atlas has no light for
   counts: vec4u,       // sun grid side, ao rays, gather rays, items in this batch
   reach: vec4f,        // ao reach, gather reach, lift off the surface, seed
   atlas: vec4u,        // atlas width, height, -, inside share
@@ -136,7 +135,7 @@ fn bounced(o: vec3f, d: vec3f, h: Hit) -> vec3f {
   let tr = tris[h.tri];
   let material = materials[bitcast<u32>(tr.v0.w)];
   let c = bitcast<u32>(tr.e1.w);
-  var e = P.fallback.rgb;
+  var e = vec3f(0.0);
   if (c != NONE) {
     let p = o + d * h.t;
     let x = dot(charts[c * 2u], vec4f(p, 1.0));

@@ -24,7 +24,9 @@
    The sun field and padding use separate passes. Walls thinner than a texel can escape this test.
 6. **Bounces**: gathered at least once in every texel of the smaller indirect atlas each chart covers,
    each pass reading the light every tile left in the atlas; rays that escape take the sky.
-   A front-face hit adds the material's emitted radiance to its reflected light. The fraction
+   A front-face hit adds the material's emitted radiance to its reflected light. If the
+   surface has no chart or the texel has no lighting sample, only emission contributes.
+   This keeps unlit occluders from importing sky light into enclosed spaces. The fraction
    of rays that escape within the configured range is stored separately for specular shading.
 7. **Volume** (`volume.rs`): probes in chunks by tile, the same rays over the sphere projected on L1
    harmonics, plus the sun's share. A texel left with no light of its own anywhere takes the

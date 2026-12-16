@@ -234,6 +234,25 @@ fn switchable_lamps_are_sparse_occluded_and_independent_of_the_base() {
 }
 
 #[test]
+fn an_unmapped_ceiling_blocks_sky_without_becoming_a_light_source() {
+    let Some(gpu) = gpu() else { return };
+    for emission in [0.0, 2.0] {
+        let mut s = room(true, [emission, 0.0, 0.0]);
+        s.header.materials[1].receives = false;
+        let b = bake(&s, &gpu, &Options { cache: None, log: &|_| {} }).unwrap();
+        let i = ground_texel(&s, &b.layout, 2.0, 2.0);
+        let width = b.layout.width as usize;
+        let at = i / width / 2 * b.indirect_size.0 as usize + i % width / 2;
+        let (ambient, _) = b.volume.unwrap().irradiance(Vec3::splat(2.0), Vec3::Y);
+        assert_eq!(b.sky_visibility[at], 0);
+        for rgb in [b.indirect[at], ambient] {
+            assert!(rgb[1] < 0.001 && rgb[2] < 0.001, "{rgb:?}");
+            assert_eq!(rgb[0] > 0.1, emission > 0.0);
+        }
+    }
+}
+
+#[test]
 fn a_sealed_room_blocks_the_environment_but_receives_emission() {
     let Some(gpu) = gpu() else { return };
     let measure = |roof, emission| {

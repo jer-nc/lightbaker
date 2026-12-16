@@ -120,7 +120,6 @@ pub fn bake(scene: &Scene, gpu: &Gpu, o: &Options) -> Result<Bake> {
     let sun = Vec3::from_array(h.sun.direction).normalize();
     let sun_dir = sun;
     let g = (b.sun_samples as f32).sqrt() as u32;
-    let sky_avg = (Vec3::from_array(h.sky.zenith) + Vec3::from_array(h.sky.horizon)) * 0.5 * std::f32::consts::PI;
     let params = Params {
         sun_dir: [sun.x, sun.y, sun.z, h.sun.radius_deg.to_radians().tan()],
         sun_irr: rgb4(h.sun.irradiance),
@@ -128,7 +127,6 @@ pub fn bake(scene: &Scene, gpu: &Gpu, o: &Options) -> Result<Bake> {
         horizon: rgb4(h.sky.horizon),
         // a point is inside a solid by the back faces close round it, whatever occlusion's reach
         ground: [h.sky.ground[0], h.sky.ground[1], h.sky.ground[2], INSIDE_REACH.min(b.ao_reach)],
-        fallback: rgb4(sky_avg.to_array()),
         counts: [g, b.ao_rays, b.gi_rays, 0],
         reach: [b.ao_reach, b.gi_reach, LIFT, 0.0],
         atlas: [layout.width, layout.height, 0, b.inside_share.to_bits()],
