@@ -10,6 +10,9 @@
    the preceding pass's irradiance and validity in reachable tiles. Sample seeds use tile coordinates
    and local texel indices. Volume fallback is applied after caching so a change to the probe grid
    cannot leave stale values in the atlas.
+   Each lamp caches its sorted atlas and probe contributions together with a BLAKE3 checksum.
+   Editing a lamp invalidates only its layer. All layers depend on the bake settings, materials,
+   probe grid and complete geometry because atlas packing can move distant pixels.
 3. **Texels** (`raster.rs`): every texel a triangle covers, then, conservatively, every texel a
    triangle only touches, so faces thinner than a texel (a sheet's folds, a plank's edge) get light.
    Barycentric gradients bound the sampling square inside the receiving triangle. This keeps rays

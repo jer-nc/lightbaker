@@ -4,7 +4,8 @@ use glam::Vec3;
 use crate::deps::Aabb;
 use crate::gpu::{Gpu, Params, Pass, SceneBuffers};
 use crate::raster::Texel;
-use crate::scene::Lamp;
+use crate::cache::{Cache, Pack, Unpack};
+use crate::scene::{Lamp, Scene};
 use crate::volume::Volume;
 
 struct Emitter {
@@ -21,6 +22,8 @@ pub struct LampPass<'a> {
     params: Params,
     emitters: Vec<Emitter>,
     layers: Vec<Vec<[u32; 2]>>,
+    keys: Vec<blake3::Hash>,
+    reused: Vec<bool>,
     batch: Vec<Texel>,
     targets: Vec<(usize, u32)>,
 }
@@ -38,11 +41,38 @@ impl<'a> LampPass<'a> {
                 intensity: lamp.intensity,
             }
         }).collect();
-        Self { gpu, buffers, params, emitters, layers: vec![Vec::new(); lamps.len()], batch: Vec::new(), targets: Vec::new() }
+        Self { gpu, buffers, params, emitters, keys: Vec::new(), reused: vec![false; lamps.len()], layers: vec![Vec::new(); lamps.len()], batch: Vec::new(), targets: Vec::new() }
+    }
+
+    pub fn reuse(&mut self, scene: &Scene, global: &blake3::Hash, cache: &Cache) -> Result<usize> {
+        let mut shared = blake3::Hasher::new();
+        shared.update(global.as_bytes());
+        shared.update(&serde_json::to_vec(&scene.header.volume)?);
+        shared.update(&serde_json::to_vec(&scene.header.meshes)?);
+        for mesh in &scene.positions {
+            shared.update(&(mesh.len() as u64).to_le_bytes());
+            for v in mesh {
+                shared.update(bytemuck::bytes_of(&v.to_array()));
+            }
+        }
+        for (id, lamp) in scene.header.lamps.iter().enumerate() {
+            let key = shared.clone().update(&serde_json::to_vec(lamp)?).finalize();
+            self.keys.push(key);
+            if let Some(bytes) = cache.get("lamp", &key)
+                && let Some((digest, payload)) = bytes.split_at_checked(32)
+                && blake3::hash(payload).as_bytes() == digest
+                && let Some(layer) = Unpack::new(payload).take()
+            {
+                self.layers[id] = layer;
+                self.reused[id] = true;
+            }
+        }
+        Ok(self.reused.iter().filter(|&&hit| hit).count())
     }
 
     pub fn candidates(&self, bounds: Aabb) -> Vec<usize> {
         self.emitters.iter().enumerate().filter_map(|(id, e)| {
+            if self.reused[id] { return None; }
             let nearest = e.center.max(bounds.min).min(bounds.max);
             (e.center.distance_squared(nearest) <= e.radius2).then_some(id)
         }).collect()
@@ -72,9 +102,9 @@ impl<'a> LampPass<'a> {
         Ok(())
     }
 
-    pub fn finish(mut self, volume: Option<&Volume>, offset: u32) -> Result<Vec<Vec<[u32; 2]>>> {
-        if let Some(v) = volume.filter(|_| !self.emitters.is_empty()) {
-            let ids = (0..self.emitters.len()).collect::<Vec<_>>();
+    pub fn finish(mut self, volume: Option<&Volume>, offset: u32, cache: &Cache) -> Result<Vec<Vec<[u32; 2]>>> {
+        if let Some(v) = volume.filter(|_| self.reused.contains(&false)) {
+            let ids = (0..self.emitters.len()).filter(|&id| !self.reused[id]).collect::<Vec<_>>();
             for (i, probe) in v.probes.iter().enumerate() {
                 if probe[2][3] as u32 == 0x00ff_ffff { continue; }
                 let t = Texel { pos: v.position(i).extend(0.).to_array(), ..Texel::default() };
@@ -82,9 +112,16 @@ impl<'a> LampPass<'a> {
             }
         }
         self.flush()?;
-        for layer in &mut self.layers {
+        for (id, layer) in self.layers.iter_mut().enumerate() {
+            if self.reused[id] { continue; }
             layer.sort_unstable();
             layer.dedup_by_key(|entry| entry[0]);
+            if let Some(key) = self.keys.get(id) {
+                let mut bytes = Pack(vec![0; 32]).put(layer).0;
+                let digest = blake3::hash(&bytes[32..]);
+                bytes[..32].copy_from_slice(digest.as_bytes());
+                cache.put("lamp", key, &bytes)?;
+            }
         }
         Ok(self.layers)
     }

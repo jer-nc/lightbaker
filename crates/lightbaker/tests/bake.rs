@@ -241,6 +241,41 @@ fn switchable_lamps_are_sparse_occluded_and_independent_of_the_base() {
 }
 
 #[test]
+fn lamp_cache_reuses_unchanged_layers_and_recovers_truncated_entries() {
+    let Some(gpu) = gpu() else { return };
+    let dir = std::env::temp_dir().join(format!("lightbaker-lamps-{}-{:?}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    let mut scene = room(true, [0.; 3]);
+    for (id, x) in [("left", 1.), ("right", 3.)] {
+        scene.header.lamps.push(Lamp { id: id.into(), position: [x, 3., 2.], axis: [1., 0., 0.], range: 8., intensity: [2.; 3] });
+    }
+    let run = |s: &Scene, hits: usize| {
+        let log = std::sync::Mutex::new(Vec::new());
+        let b = bake(s, &gpu, &Options { cache: Some(&dir), log: &|line| log.lock().unwrap().push(line.to_owned()) }).unwrap();
+        assert!(log.into_inner().unwrap().contains(&format!("lamps: {hits} of 2 reused")));
+        b.lamp_layers
+    };
+    let first = run(&scene, 0);
+    assert_eq!(first, run(&scene, 2));
+    let file = std::fs::read_dir(&dir).unwrap().flatten().find(|f| f.file_name().to_string_lossy().starts_with("lamp-")).unwrap();
+    std::fs::write(file.path(), b"broken").unwrap();
+    assert_eq!(first, run(&scene, 1));
+    scene.header.lamps[0].intensity = [4.; 3];
+    let changed = run(&scene, 1);
+    assert_ne!(first[0], changed[0]);
+    assert_eq!(first[1], changed[1]);
+    scene.header.volume = None;
+    let without_probes = run(&scene, 0);
+    assert!(without_probes[0].len() < changed[0].len());
+    for v in &mut scene.positions[1] {
+        v.y += 0.1;
+    }
+    let moved = run(&scene, 0);
+    let fresh = bake(&scene, &gpu, &Options { cache: None, log: &|_| {} }).unwrap();
+    assert_eq!(moved, fresh.lamp_layers);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn an_unmapped_ceiling_blocks_sky_without_becoming_a_light_source() {
     let Some(gpu) = gpu() else { return };
     for emission in [0.0, 2.0] {

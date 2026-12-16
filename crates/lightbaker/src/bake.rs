@@ -303,6 +303,10 @@ pub fn bake(scene: &Scene, gpu: &Gpu, o: &Options) -> Result<Bake> {
     lamp_params.counts[2] = if b.gi_bounces == 0 { 0 } else { b.gi_rays.min(64) };
     let mut lamps = crate::lamps::LampPass::new(gpu, &buffers, lamp_params, &h.lamps);
     if !h.lamps.is_empty() {
+        if o.cache.is_some() {
+            let reused = lamps.reuse(scene, &global, &cache)?;
+            (o.log)(&format!("lamps: {reused} of {} reused", h.lamps.len()));
+        }
         for (ti, tile) in layout.tiles.iter().enumerate() {
             let candidates = lamps.candidates(atlas.surfaces[ti]);
             if candidates.is_empty() { continue; }
@@ -468,7 +472,7 @@ pub fn bake(scene: &Scene, gpu: &Gpu, o: &Options) -> Result<Bake> {
         }
     }
 
-    let lamp_layers = lamps.finish(volume.as_ref(), (iw * ih) as u32)?;
+    let lamp_layers = lamps.finish(volume.as_ref(), (iw * ih) as u32, &cache)?;
     let stats = Stats {
         tiles: layout.tiles.len(),
         tiles_baked: touched.iter().filter(|&&v| v).count(),
