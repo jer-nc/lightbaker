@@ -299,7 +299,9 @@ pub fn bake(scene: &Scene, gpu: &Gpu, o: &Options) -> Result<Bake> {
             prepared[ti] = Some(w);
         }
     }
-    let mut lamps = crate::lamps::LampPass::new(gpu, &buffers, params, &h.lamps);
+    let mut lamp_params = params;
+    lamp_params.counts[2] = if b.gi_bounces == 0 { 0 } else { b.gi_rays.min(64) };
+    let mut lamps = crate::lamps::LampPass::new(gpu, &buffers, lamp_params, &h.lamps);
     if !h.lamps.is_empty() {
         for (ti, tile) in layout.tiles.iter().enumerate() {
             let candidates = lamps.candidates(atlas.surfaces[ti]);

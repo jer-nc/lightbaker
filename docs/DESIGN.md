@@ -28,6 +28,10 @@
    surface has no chart or the texel has no lighting sample, only emission contributes.
    This keeps unlit occluders from importing sky light into enclosed spaces. The fraction
    of rays that escape within the configured range is stored separately for specular shading.
+   The switchable pass traces up to 64 cosine-weighted rays per nearby surface receiver.
+   At each front-face hit it samples the strip, tests visibility and multiplies by the
+   hit material's albedo. Both segments are limited by the strip range. The sum stays
+   in the lamp's layer so an outage removes direct and reflected light together.
 7. **Volume** (`volume.rs`): probes in chunks by tile, the same rays over the sphere projected on L1
    harmonics, plus the sun's share. A texel left with no light of its own anywhere takes the
    volume's where there are visible probes. Six axial distances restrict the trilinear weights

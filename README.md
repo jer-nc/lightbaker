@@ -44,11 +44,20 @@ the visible emitter surfaces with them. It checks the sum against a [single bake
 lights on](docs/images/threshold.webp). The gallery uses full atlases to test the idea.
 Shipping one full atlas per light would be expensive.
 
-For in-game switching, the optional `lamps` pass stores sparse direct contributions to
+For in-game switching, the optional `lamps` pass stores sparse contributions to
 surfaces and probes in a single bake. Four visibility rays sample each downward strip.
-The base atlas keeps the sky, sunlight and static bounces. The [format guide](docs/FORMAT.md)
-describes the layer directory and how to apply the contributions. The gallery above remains
-a reference for full multi-bounce lighting under each combination.
+When indirect lighting is enabled, surfaces also receive one diffuse bounce per strip.
+Probes retain the direct contribution. The base atlas keeps the sky, sunlight and
+static bounces. See the [format guide](docs/FORMAT.md) for layer composition.
+
+| Direct strips | Strips with one diffuse bounce |
+|---|---|
+| ![Direct light from three strips](docs/images/direct.webp) | ![Diffuse light reaches the ceiling and shadowed surfaces](docs/images/switchable.webp) |
+
+Both views approximate each rectangular emitter with a strip of the same integrated
+intensity. The gallery compares their visible RGB pixels with the four-bounce reference
+above and checks that adding the bounce reduces mean absolute error. Differences remain
+near wide emitters, on the ceiling and in deep shadow.
 
 ### Reproduce the gallery
 

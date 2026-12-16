@@ -46,10 +46,11 @@ function room(daylight) {
     radiusDeg: 0.4,
     irradiance: daylight ? [5, 4.35, 3.55] : black,
   };
-  function encode() {
+  function encode(lamps = [], giBounces = 4) {
     return writeScene(
       {
         sun,
+        lamps,
         sky: daylight
           ? { zenith: [0.15, 0.28, 0.52], horizon: [0.42, 0.48, 0.56], ground: [0.14, 0.12, 0.1] }
           : { zenith: black, horizon: black, ground: black },
@@ -72,7 +73,7 @@ function room(daylight) {
           aoContrast: 1,
           sdfRadius: 3,
           giRays: 1536,
-          giBounces: 4,
+          giBounces,
           giReach: 24,
           insideShare: 0.25,
           giFilter: 2,

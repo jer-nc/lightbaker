@@ -52,7 +52,8 @@ impl<'a> LampPass<'a> {
         let p = Vec3::from_slice(&t.pos);
         for &id in candidates {
             let e = &self.emitters[id];
-            if p.y >= e.center.y || p.distance_squared(e.center) >= e.radius2 { continue; }
+            if p.distance_squared(e.center) >= e.radius2 { continue; }
+            if p.y >= e.center.y && (!t.covered() || self.params.counts[2] == 0) { continue; }
             self.batch.push(Texel { dx: e.dx, dy: e.dy, ..t });
             self.targets.push((id, pixel));
             if self.batch.len() == 65536 { self.flush()?; }
@@ -63,8 +64,8 @@ impl<'a> LampPass<'a> {
     fn flush(&mut self) -> Result<()> {
         let result = self.gpu.run(Pass::Lamp, self.buffers, self.params, &self.batch, &[])?;
         for ((id, pixel), v) in self.targets.drain(..).zip(result) {
-            if v[0] < 0.0005 { continue; }
-            let rgb = self.emitters[id].intensity.map(|c| c * v[0]);
+            if v[0].max(v[1]).max(v[2]) < 0.0005 { continue; }
+            let rgb = std::array::from_fn(|c| self.emitters[id].intensity[c] * v[c]);
             self.layers[id].push([pixel, crate::encode::rgb9e5(rgb)]);
         }
         self.batch.clear();

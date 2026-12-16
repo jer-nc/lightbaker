@@ -229,6 +229,13 @@ fn switchable_lamps_are_sparse_occluded_and_independent_of_the_base() {
     let pixel = i / width / 2 * lit.indirect_size.0 as usize + i % width / 2;
     let sample = layer.iter().find(|p| p[0] as usize == pixel).unwrap();
     assert_ne!(sample[1], 0);
+    let c = lit.layout.tri_chart[1][0] as usize;
+    let tile = &lit.layout.tiles[lit.layout.chart_tile()[c] as usize];
+    let [x, y] = lit.layout.charts[c].affine(tile, lit.layout.density, lit.layout.padding).map(|row| {
+        row.iter().zip([2., 4., 2., 1.]).map(|(a, b)| a * b).sum::<f32>().floor() as u32 / 2
+    });
+    let ceiling = y * lit.indirect_size.0 + x;
+    assert!(layer.iter().any(|entry| entry[0] == ceiling && entry[1] != 0), "the ceiling above a downward lamp needs bounced light");
     scene.header.lamps.push(lamp);
     assert!(Scene::read(&Scene::write(&scene.header, &scene.positions).unwrap()).is_err());
 }

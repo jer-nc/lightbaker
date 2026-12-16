@@ -270,6 +270,19 @@ fn gather(@builtin(global_invocation_id) gid: vec3u) {
   out[i] = vec4f(sum * PI / f32(rays), escaped / f32(rays));
 }
 
+fn strip_sample(tx: Texel, o: vec3f, n: vec3f, u: f32, key: u32) -> f32 {
+  let delta = tx.dx.xyz + tx.dy.xyz * (u - 0.5) - o;
+  let dist = length(delta);
+  if (dist >= tx.dx.w || dist <= 0.001) { return 0.0; }
+  let d = delta / dist;
+  let weight = select(dot(n, d), 1.0, tx.pos.w == 0.0) * d.y;
+  if (d.y <= 0.0 || weight <= 0.0) { return 0.0; }
+  if (trace(o, d, dist, true, key).tri != NONE) { return 0.0; }
+  let t = dist / tx.dx.w;
+  let fade = 1.0 - t*t*t*t;
+  return weight * fade * fade / max(0.25, dist*dist);
+}
+
 @compute @workgroup_size(64)
 fn lamp(@builtin(global_invocation_id) gid: vec3u) {
   let i = gid.x + gid.y * 65535u * 64u;
@@ -277,20 +290,30 @@ fn lamp(@builtin(global_invocation_id) gid: vec3u) {
   let tx = texels[i];
   let n = tx.normal.xyz;
   let o = tx.pos.xyz + n * P.reach.z;
+  let key = bitcast<u32>(tx.normal.w);
   var total = 0.0;
   for (var k = 0u; k < 4u; k++) {
-    let delta = tx.dx.xyz + tx.dy.xyz * ((f32(k) + 0.5) * 0.25 - 0.5) - o;
-    let dist = length(delta);
-    if (dist >= tx.dx.w || dist <= 0.001) { continue; }
-    let d = delta / dist;
-    let cosine = select(dot(n, d), 1.0, tx.pos.w == 0.0) * d.y;
-    if (d.y <= 0.0 || cosine <= 0.0) { continue; }
-    if (trace(o, d, dist, true, bitcast<u32>(tx.normal.w) + k).tri != NONE) { continue; }
-    let u = dist / tx.dx.w;
-    let fade = 1.0 - u*u*u*u;
-    total += cosine * fade * fade / max(0.25, dist*dist);
+    total += strip_sample(tx, o, n, (f32(k) + 0.5) * 0.25, key + k);
   }
-  out[i] = vec4f(total * 0.25, 0.0, 0.0, 0.0);
+  var light_rgb = vec3f(total * 0.25);
+  let rays = P.counts.z;
+  if (tx.pos.w != 0.0 && rays > 0u) {
+    let f = frame(n);
+    var indirect = vec3f(0.0);
+    for (var r = 0u; r < rays; r++) {
+      let d = cosine((f32(r) + 0.5) / f32(rays), fract(radical(r) + rand(key, 13u)), f);
+      let h = trace(o, d, tx.dx.w, false, key + r);
+      if (h.tri == NONE || h.back) { continue; }
+      let tri = tris[h.tri];
+      let normal = normalize(cross(tri.e1.xyz, tri.e2.xyz));
+      let hit = o + h.t * d + normal * P.reach.z;
+      let flux = strip_sample(tx, hit, normal, rand(key, r + 23u), key + r);
+      indirect += materials[bitcast<u32>(tri.v0.w)].diffuse_opacity.rgb * flux;
+    }
+    // Cosine sampling cancels the Lambertian 1/pi of the reflecting surface.
+    light_rgb += indirect / f32(rays);
+  }
+  out[i] = vec4f(light_rgb, 0.0);
 }
 
 fn clearance(o: vec3f, axis: vec3f, step: f32, key: u32) -> u32 {

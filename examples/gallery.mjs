@@ -108,8 +108,32 @@ function render(scene, bake, gi) {
 const dir = "target/gallery";
 mkdirSync(dir, { recursive: true });
 const circuits = ["warm", "cool", "panel"];
+function switchable(bounces = 1) {
+  const scene = scenes.threshold([]);
+  const lit = scenes.threshold();
+  const lamps = circuits.map((id) => {
+    const mesh = lit.meshes.findIndex((m) => m.name === (id === "panel" ? "pendant" : id));
+    const p = lit.positions[mesh];
+    const bounds = [0, 1, 2].map((c) => {
+      const axis = p.filter((_, i) => i % 3 === c);
+      return [Math.min(...axis), Math.max(...axis)];
+    });
+    const [[x0, x1], [y], [z0, z1]] = bounds;
+    const area = (x1 - x0) * (z1 - z0);
+    return {
+      id,
+      position: [(x0 + x1) / 2, y - 0.01, (z0 + z1) / 2],
+      axis: x1 - x0 > z1 - z0 ? [x1 - x0, 0, 0] : [0, 0, z1 - z0],
+      range: 12,
+      intensity: lit.materials[lit.meshes[mesh].material].emission.map((v) => v * area),
+    };
+  });
+  return { ...lit, encode: () => scene.encode(lamps, bounces) };
+}
 const inputs = [
   ...Object.entries(scenes),
+  ["switchable", switchable],
+  ["direct", () => switchable(0)],
   ["closed", () => scenes.threshold(["panel"], true)],
   ...circuits.map((id) => [id, () => scenes.threshold([id])]),
 ].map(([name, make]) => {
@@ -140,7 +164,19 @@ for (const { name, scene } of inputs) {
   if (bake?.header.revision !== BAKER_REVISION) throw Error("Wrong baker revision");
   const gi = irradiance(bake);
   layers.set(name, { bake, gi });
-  if (name === "closed") {
+  if (name === "switchable" || name === "direct") {
+    assert.equal(bake.lamps.size, circuits.length);
+    assert(gi.every((v) => v === 0), "Switchable light leaked into the base");
+    for (const id of circuits) {
+      const { pixels } = bake.lamps.get(id);
+      assert(pixels.length > 0);
+      for (let i = 0; i < pixels.length; i += 2) {
+        const rgb = rgb9e5(pixels[i + 1]);
+        for (let c = 0; c < 3; c++) gi[3 * pixels[i] + c] += rgb[c];
+      }
+    }
+    save(name, scene, bake, gi);
+  } else if (name === "closed") {
     const { pixels } = render(scene, bake, gi);
     const brightest = pixels.reduce((a, b) => Math.max(a, b), 0);
     console.log("Closed partition, brightest visible byte:", brightest);
@@ -187,6 +223,19 @@ function save(name, scene, bake, gi) {
 }
 
 const reference = layers.get("threshold");
+const camera = scenes.threshold();
+const target = render(camera, reference.bake, reference.gi).pixels;
+function displayError(name) {
+  const { bake, gi } = layers.get(name);
+  assert.deepEqual(bake.charts, reference.bake.charts);
+  const { pixels } = render(camera, bake, gi);
+  let delta = 0;
+  for (let i = 0; i < pixels.length; i++) delta += Math.abs(pixels[i] - target[i]);
+  return delta / pixels.length;
+}
+const directError = displayError("direct"), bounceError = displayError("switchable");
+console.log("Mean absolute display error against four bounces (0–255), direct vs one bounce:", directError, bounceError);
+assert(bounceError < directError, "The bounce must bring the visible scene closer to the reference");
 function compose(active) {
   const combined = new Float32Array(reference.gi.length);
   for (const id of active) {

@@ -53,7 +53,8 @@ starts with an absolute index. Subsequent deltas are strictly positive. Indices 
 area from larger indices to get the volume probe index. The TypeScript reader validates
 the ranges and returns separate `pixels` and `probes` views with absolute indices.
 
-An atlas contribution includes the receiver cosine. A probe contribution contains the
+From revision 18 an atlas contribution includes the receiver cosine and, when
+`giBounces` is positive, a single local diffuse bounce. A probe contribution contains the direct
 incident energy before projection. Pass the original lamp position to `addLampProbes` to
 project it onto L1. Keep the unmodified bake available when switching lights, since
 subtracting quantized values from an accumulated atlas introduces rounding drift.

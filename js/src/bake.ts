@@ -5,7 +5,7 @@
  */
 
 export const BAKE_VERSION = 1;
-export const BAKER_REVISION = 17;
+export const BAKER_REVISION = 18;
 
 export interface BakeHeader {
   lamps?: [string, number][];
