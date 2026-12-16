@@ -8,7 +8,7 @@ use rayon::prelude::*;
 use crate::scene::Scene;
 
 /// Bump when the baker's results change for the same scene: every tile is baked again.
-pub const BAKER_VERSION: u32 = 11;
+pub const BAKER_VERSION: u32 = 16;
 
 /// A box, and how far it reaches.
 #[derive(Clone, Copy, Debug)]
@@ -42,7 +42,7 @@ impl Boxes {
             .positions
             .iter()
             .map(|p| {
-                p.chunks_exact(3)
+                p.as_chunks::<3>().0.iter()
                     .map(|t| {
                         let mut b = Aabb::empty();
                         t.iter().for_each(|&v| b.add(v));
@@ -118,4 +118,22 @@ fn swept(zone: Aabb, sun: Vec3, top: f32, b: &Aabb) -> bool {
         }
     }
     true
+}
+
+pub struct AtlasDependencies {
+    pub surfaces: Vec<Aabb>,
+    pub hashes: Vec<blake3::Hash>,
+}
+
+impl AtlasDependencies {
+    pub fn gather(&self, area: Aabb, source: blake3::Hash) -> blake3::Hash {
+        let mut key = blake3::Hasher::new();
+        key.update(source.as_bytes());
+        for (bounds, hash) in self.surfaces.iter().zip(&self.hashes) {
+            if area.min.cmple(bounds.max).all() && bounds.min.cmple(area.max).all() {
+                key.update(hash.as_bytes());
+            }
+        }
+        key.finalize()
+    }
 }

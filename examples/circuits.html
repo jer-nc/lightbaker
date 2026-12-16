@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Lightbaker / Threshold</title>
+  <style>
+    * {
+      box-sizing: border-box;
+    }
+    body {
+      margin: 0;
+      background: #111417;
+      color: #f5f2e9;
+      font: 16px system-ui;
+    }
+    main {
+      width: min(96vw, 1100px, 112vh);
+      margin: 3vh auto;
+    }
+    header,
+    form {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+    header {
+      justify-content: space-between;
+    }
+    h1 {
+      font-size: clamp(20px, 4vw, 36px);
+      letter-spacing: -0.04em;
+      margin: 0;
+    }
+    small,
+    output {
+      font: 13px monospace;
+      letter-spacing: 0.08em;
+      color: #adc0cd;
+    }
+    img {
+      display: block;
+      width: 100%;
+      margin: 16px 0;
+      aspect-ratio: 3/2;
+      background: black;
+    }
+    label {
+      cursor: pointer;
+      flex: 1;
+      padding: 13px 10px;
+      border: 1px solid #485058;
+      border-radius: 6px;
+      white-space: nowrap;
+    }
+    label:has(:checked) {
+      background: #252b30;
+      border-color: var(--color);
+    }
+    input {
+      accent-color: var(--color);
+      margin-right: 10px;
+    }
+    p {
+      font-size: 14px;
+      color: #aab5bf;
+    }
+  </style>
+  <main>
+    <header>
+      <h1>Threshold</h1>
+      <small>LIGHTBAKER / 03</small>
+    </header>
+    <img alt="Two rooms connected by an open doorway" />
+    <form>
+      <label style="--color: #ffae71"><input type="checkbox" checked />Warm strip</label>
+      <label style="--color: #7acadf"><input type="checkbox" checked />Cool strip</label>
+      <label style="--color: #fff4d8"><input type="checkbox" checked />Rear panel</label>
+      <output aria-live="polite"></output>
+    </form>
+    <p>
+      Toggle each circuit to compare eight views composed from three baked lightmaps. The camera and
+      exposure stay fixed.
+    </p>
+  </main>
+  <script>
+    const views = [];
+    function update() {
+      const inputs = [...document.querySelectorAll("input")];
+      const mask = inputs.reduce((value, input, i) => value | (Number(input.checked) << i), 0);
+      document.querySelector("img").src = views[mask];
+      document.querySelector("output").value =
+        inputs.filter((input) => input.checked).length + " / 3 ON";
+    }
+    document.querySelector("form").onchange = update;
+    update();
+  </script>
+</html>

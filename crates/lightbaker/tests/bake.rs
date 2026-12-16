@@ -40,13 +40,14 @@ fn scene(bx: f32) -> Scene {
     let strip = quad(Vec3::new(30., 0.2, 20.), Vec3::new(30., 2.6, 20.), Vec3::new(30., 2.6, 20.05), Vec3::new(30., 0.2, 20.05));
     let meshes = [("ground", 0, &ground), ("box", 1, &boxes), ("wall", 2, &wall), ("strip", 1, &strip)];
     let header = SceneHeader {
+        lamps: Vec::new(),
         // low in the west (-x), so a box's shadow falls to its east
         sun: Sun { direction: [-1.0, 0.8, 0.0], radius_deg: 0.5, irradiance: [3.0, 3.0, 3.0] },
         sky: Sky { zenith: [0.2, 0.25, 0.35], horizon: [0.3, 0.3, 0.32], ground: [0.1, 0.1, 0.1] },
         materials: vec![
-            Material { name: "ground".into(), albedo: [0.5, 0.5, 0.5], receives: true, casts: true, opacity: 1.0 },
-            Material { name: "grey".into(), albedo: [0.5, 0.5, 0.5], receives: true, casts: true, opacity: 1.0 },
-            Material { name: "red".into(), albedo: [0.9, 0.05, 0.05], receives: true, casts: true, opacity: 1.0 },
+            Material { name: "ground".into(), albedo: [0.5, 0.5, 0.5], emission: [0.0; 3], receives: true, casts: true, opacity: 1.0 },
+            Material { name: "grey".into(), albedo: [0.5, 0.5, 0.5], emission: [0.0; 3], receives: true, casts: true, opacity: 1.0 },
+            Material { name: "red".into(), albedo: [0.9, 0.05, 0.05], emission: [0.0; 3], receives: true, casts: true, opacity: 1.0 },
         ],
         meshes: meshes.iter().map(|(n, m, p)| MeshInfo { name: n.to_string(), material: *m, triangles: (p.len() / 3) as u32 }).collect(),
         lightmap: LightmapSettings { texels_per_meter: 4.0, tile_size: 16.0, chart_angle_deg: 40.0, padding: 2, atlas_width: 1024, indirect_downscale: 2 },
@@ -59,7 +60,7 @@ fn scene(bx: f32) -> Scene {
             ao_contrast: 1.0,
             sdf_radius: 2.0,
             gi_rays: 256,
-            gi_bounces: 2,
+            gi_bounces: 3,
             gi_reach: 12.0,
             inside_share: 0.25,
             gi_filter: 1,
@@ -111,6 +112,12 @@ fn shadows_occlusion_bounces_and_reuse() {
     assert!(open[0] > 0.6, "in the sun: field {}", open[0]);
     // its foot is darker than the open ground
     let foot = b.direct[ground_texel(&s, l, 7.85, 11.0)];
+    let sky = |x, z| {
+        let i = ground_texel(&s, l, x, z);
+        b.sky_visibility[(i / l.width as usize / 2) * b.indirect_size.0 as usize + (i % l.width as usize) / 2]
+    };
+    assert!(sky(4.0, 11.0) > 220);
+    assert!(sky(7.85, 11.0) < sky(4.0, 11.0) - 25);
     assert!(foot[1] < open[1] - 0.1, "occlusion at the box's foot {} vs open {}", foot[1], open[1]);
 
     // the red wall (x 40 … 40.5, sunlit on its west face) reddens the ground west of it
@@ -129,6 +136,9 @@ fn shadows_occlusion_bounces_and_reuse() {
     };
     assert!(probe(20.0, 0.5, 40.0)[0][3] > 0.9);
     assert!(probe(42.0, 0.5, 40.0)[0][3] < 0.1);
+    let toward_wall = (probe(42.0, 0.5, 40.0)[2][3] as u32 >> 4) & 15;
+    assert_eq!(toward_wall, 11);
+    assert_eq!(probe(20.0, 0.5, 40.0)[2][3] as u32 & 255, 0);
 
     // the narrow strip has light of its own all along it, not only near where its light was gathered
     let ds = l.width as usize / b.indirect_size.0 as usize;
@@ -150,7 +160,102 @@ fn shadows_occlusion_bounces_and_reuse() {
     assert_eq!(again.direct, b.direct);
     // the same light gives the same file, byte for byte: a pipeline that hashes it publishes nothing new
     assert!(lightbaker::output::write(&s, &again).unwrap() == lightbaker::output::write(&s, &b).unwrap(), "the .lbake differs between a bake and its cached rerun");
-    let moved = bake(&scene(6.0), &gpu, &opts).unwrap();
+    let mut resampled = scene(8.0);
+    resampled.header.volume.as_mut().unwrap().rays *= 2;
+    let resampled = Scene::read(&Scene::write(&resampled.header, &resampled.positions).unwrap()).unwrap();
+    let changed = bake(&resampled, &gpu, &opts).unwrap();
+    assert_eq!(changed.stats.tiles_baked, 0);
+    assert_eq!(changed.stats.chunks_baked, changed.stats.chunks);
+    let reference = bake(&resampled, &gpu, &Options { cache: None, log: &log }).unwrap();
+    assert!(lightbaker::output::write(&resampled, &changed).unwrap() == lightbaker::output::write(&resampled, &reference).unwrap());
+    let broken = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.path())
+        .find(|f| f.file_name().unwrap().to_string_lossy().starts_with("bounce-")).unwrap();
+    std::fs::write(broken, b"truncated").unwrap();
+    let recovered = bake(&s, &gpu, &opts).unwrap();
+    assert_eq!(recovered.stats.tiles_baked, 1);
+    assert!(recovered.indirect == b.indirect);
+    assert!(recovered.sky_visibility == b.sky_visibility);
+    let edited = scene(6.0);
+    let moved = bake(&edited, &gpu, &opts).unwrap();
     assert!(moved.stats.tiles_baked > 0 && moved.stats.tiles_baked < moved.stats.tiles, "{} of {}", moved.stats.tiles_baked, moved.stats.tiles);
+    let clean = bake(&edited, &gpu, &Options { cache: None, log: &log }).unwrap();
+    assert!(moved.direct == clean.direct, "direct differs after a partial bake");
+    assert!(moved.indirect == clean.indirect, "indirect differs after a partial bake");
+    assert!(moved.volume.as_ref().unwrap().probes == clean.volume.as_ref().unwrap().probes, "probes differ after a partial bake");
+    assert!(lightbaker::output::write(&edited, &moved).unwrap() == lightbaker::output::write(&edited, &clean).unwrap(), "encoded output differs after a partial bake");
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+fn room(roof: bool, emission: [f32; 3]) -> Scene {
+    let mut h = scene(8.0).header;
+    let mut shell = cube(Vec3::ZERO, Vec3::splat(4.0));
+    for triangle in shell.as_chunks_mut::<3>().0 {
+        triangle.swap(1, 2);
+    }
+    let ceiling = shell.drain(..6).collect::<Vec<_>>();
+    h.materials.truncate(2);
+    h.materials[1].emission = emission;
+    h.meshes.truncate(1);
+    h.meshes[0].triangles = (shell.len() / 3) as u32;
+    let mut positions = vec![shell];
+    if roof {
+        h.meshes.push(MeshInfo { name: "ceiling".into(), material: 1, triangles: 2 });
+        positions.push(ceiling);
+    }
+    h.lightmap.atlas_width = 128;
+    h.volume = Some(VolumeSettings { min: [0.5; 3], max: [3.5; 3], step: 1.0, rays: 512 });
+    Scene::read(&Scene::write(&h, &positions).unwrap()).unwrap()
+}
+
+#[test]
+fn switchable_lamps_are_sparse_occluded_and_independent_of_the_base() {
+    let Some(gpu) = gpu() else { return };
+    let options = Options { cache: None, log: &|_| {} };
+    let mut scene = room(true, [0.0; 3]);
+    let base = bake(&scene, &gpu, &options).unwrap();
+    let lamp = Lamp { id: "inside".into(), position: [2., 3., 2.], axis: [1., 0., 0.], range: 8., intensity: [2., 1., 0.5] };
+    scene.header.lamps = vec![lamp.clone(), Lamp { id: "above".into(), position: [2., 5., 2.], ..lamp.clone() }];
+    let with_lamps = Scene::read(&Scene::write(&scene.header, &scene.positions).unwrap()).unwrap();
+    let lit = bake(&with_lamps, &gpu, &options).unwrap();
+    assert_eq!(base.indirect, lit.indirect);
+    assert_eq!(base.direct, lit.direct);
+    assert_eq!(lit.lamp_layers.len(), 2);
+    assert!(lit.lamp_layers[1].is_empty());
+    let layer = &lit.lamp_layers[0];
+    assert!(layer.iter().any(|entry| entry[0] >= lit.indirect_size.0 * lit.indirect_size.1));
+    assert!(layer.windows(2).all(|p| p[0][0] < p[1][0]));
+    let i = ground_texel(&scene, &lit.layout, 2., 2.);
+    let width = lit.layout.width as usize;
+    let pixel = i / width / 2 * lit.indirect_size.0 as usize + i % width / 2;
+    let sample = layer.iter().find(|p| p[0] as usize == pixel).unwrap();
+    assert_ne!(sample[1], 0);
+    scene.header.lamps.push(lamp);
+    assert!(Scene::read(&Scene::write(&scene.header, &scene.positions).unwrap()).is_err());
+}
+
+#[test]
+fn a_sealed_room_blocks_the_environment_but_receives_emission() {
+    let Some(gpu) = gpu() else { return };
+    let measure = |roof, emission| {
+        let s = room(roof, emission);
+        let b = bake(&s, &gpu, &Options { cache: None, log: &|_| {} }).unwrap();
+        let i = ground_texel(&s, &b.layout, 2.0, 2.0);
+        let x = i % b.layout.width as usize / 2;
+        let y = i / b.layout.width as usize / 2;
+        let at = y * b.indirect_size.0 as usize + x;
+        let (ambient, sun) = b.volume.unwrap().irradiance(Vec3::splat(2.0), Vec3::Y);
+        (b.sky_visibility[at], b.indirect[at], ambient, sun)
+    };
+    let dark = measure(true, [0.0; 3]);
+    assert_eq!(dark.0, 0);
+    assert_eq!(dark.3, 0.0);
+    assert!(dark.1.iter().chain(&dark.2).all(|&v| v < 0.001), "{dark:?}");
+    let lit = measure(true, [2.0, 0.1, 0.05]);
+    assert_eq!(lit.0, 0);
+    assert_eq!(lit.3, 0.0);
+    for rgb in [lit.1, lit.2] {
+        assert!(rgb[0] > 0.1 && rgb[0] > 10.0 * rgb[1], "{rgb:?}");
+    }
+    let open = measure(false, [0.0; 3]);
+    assert!(open.0 > 20 && open.1[2] > 0.05, "{open:?}");
 }

@@ -9,6 +9,7 @@ export const SCENE_VERSION = 1;
 export type Rgb = [number, number, number];
 
 export interface SceneHeader {
+  lamps?: { id: string; position: Rgb; axis: Rgb; range: number; intensity: Rgb }[];
   sun: { direction: [number, number, number]; radiusDeg: number; irradiance: Rgb };
   /** radiance of the sky from the horizon to the zenith, and of the ground below the horizon */
   sky: { zenith: Rgb; horizon: Rgb; ground: Rgb };
@@ -25,6 +26,7 @@ export interface SceneMaterial {
   name: string;
   /** diffuse reflectance, linear RGB */
   albedo: Rgb;
+  emission?: Rgb;
   receives: boolean;
   casts: boolean;
   /** share of light stopped where it casts (leaves: below one) */

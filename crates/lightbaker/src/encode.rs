@@ -34,11 +34,11 @@ pub fn bc4_block(v: &[u8; 16]) -> [u8; 8] {
 
 /// BC5: two channels (each a BC4 block), `w` x `h` (multiples of 4), from interleaved pairs.
 pub fn bc5(rg: &[[u8; 2]], w: usize, h: usize) -> Vec<u8> {
-    assert!(w % 4 == 0 && h % 4 == 0 && rg.len() == w * h);
+    assert!(w.is_multiple_of(4) && h.is_multiple_of(4) && rg.len() == w * h);
     let mut out = Vec::with_capacity(w * h);
     for by in (0..h).step_by(4) {
         for bx in (0..w).step_by(4) {
-            for c in 0..2 {
+            for c in [0, 1] {
                 let block: [u8; 16] = std::array::from_fn(|k| rg[(by + k / 4) * w + bx + k % 4][c]);
                 out.extend_from_slice(&bc4_block(&block));
             }
@@ -124,7 +124,8 @@ pub fn ktx2(format: Format, w: u32, h: u32, data: &[u8]) -> Result<Vec<u8>> {
 /// The basic data format descriptor of a format (Khronos Data Format 1.3), linear, BT.709 primaries.
 fn dfd(format: Format) -> Vec<u8> {
     // (colour model, block dimensions - 1, bytes in a block's plane, samples: (bit offset, bit length - 1, channel))
-    let (model, dims, bytes, samples): (u8, [u8; 4], u8, &[(u16, u8, u8)]) = match format {
+    type Descriptor = (u8, [u8; 4], u8, &'static [(u16, u8, u8)]);
+    let (model, dims, bytes, samples): Descriptor = match format {
         Format::Bc5 => (133, [3, 3, 0, 0], 16, &[(0, 63, 0), (64, 63, 1)]),
         Format::Rgb9e5 => (1, [0, 0, 0, 0], 4, &[(0, 8, 0), (9, 8, 1), (18, 8, 2)]),
     };

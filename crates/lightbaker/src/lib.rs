@@ -12,6 +12,7 @@ pub mod deps;
 pub mod encode;
 pub mod filter;
 pub mod gpu;
+mod lamps;
 pub mod layout;
 pub mod output;
 pub mod raster;

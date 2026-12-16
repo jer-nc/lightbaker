@@ -33,8 +33,33 @@ export function decodeBC5(src: Uint8Array, w: number, h: number): Uint8Array {
   return out;
 }
 
+const scales = Array.from({ length: 32 }, (_, e) => 2 ** (e - 24));
+
+export function addRgb9e5(a: number, b: number): number {
+  const sa = scales[a >>> 27]!, sb = scales[b >>> 27]!;
+  return packRgb9e5(
+    (a & 511) * sa + (b & 511) * sb,
+    ((a >>> 9) & 511) * sa + ((b >>> 9) & 511) * sb,
+    ((a >>> 18) & 511) * sa + ((b >>> 18) & 511) * sb,
+  );
+}
+
+export function packRgb9e5(r: number, g: number, b: number): number {
+  const max = Math.min(65408, Math.max(r, g, b));
+  if (max <= 0) return 0;
+  // The biased exponent is the top set bit of the 16.16 fixed-point maximum.
+  let e = Math.max(0, 31 - Math.clz32(max * 65536));
+  let scale = scales[e]!;
+  if (Math.round(max / scale) === 512) {
+    e++;
+    scale *= 2;
+  }
+  const channel = (v: number) => Math.min(511, Math.max(0, Math.round(v / scale)));
+  return (channel(r) | (channel(g) << 9) | (channel(b) << 18) | (e << 27)) >>> 0;
+}
+
 /** An RGB9E5 texel (shared exponent) as linear RGB. */
 export function rgb9e5(p: number): [number, number, number] {
-  const s = 2 ** ((p >>> 27) - 24);
+  const s = scales[p >>> 27]!;
   return [(p & 511) * s, ((p >>> 9) & 511) * s, ((p >>> 18) & 511) * s];
 }

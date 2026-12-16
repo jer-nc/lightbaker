@@ -1,5 +1,6 @@
 // The baker's rays on the GPU: a stack-based walk of the BVH (bvh.rs) in compute, no hardware ray
-// tracing needed. Three passes read the same scene:
+// tracing needed. Four passes read the same scene:
+//   lamp: visibility and attenuation for a separately switchable downward strip
 //   direct: per texel, the sun (stratified over the texel and the sun's disc, and a hard ray from each
 //           cell for the distance field) and ambient occlusion (cosine-weighted, near hits occlude fully)
 //   gather: per texel, the light arriving from every direction: the sky where a ray escapes, the light
@@ -8,6 +9,7 @@
 
 struct Node { min: vec3f, first: u32, max: vec3f, count: u32 }
 struct Tri { v0: vec4f, e1: vec4f, e2: vec4f }
+struct Material { diffuse_opacity: vec4f, emission: vec4f }
 struct Texel { pos: vec4f, normal: vec4f, dx: vec4f, dy: vec4f }
 struct Params {
   sun_dir: vec4f,      // xyz towards the sun, w: tan of the disc's radius
@@ -18,12 +20,12 @@ struct Params {
   fallback: vec4f,     // rgb: the irradiance assumed on a surface the atlas has no light for
   counts: vec4u,       // sun grid side, ao rays, gather rays, items in this batch
   reach: vec4f,        // ao reach, gather reach, lift off the surface, seed
-  atlas: vec4u,        // atlas width, height, first item of the batch, -
+  atlas: vec4u,        // atlas width, height, -, inside share
 }
 
 @group(0) @binding(0) var<storage, read> nodes: array<Node>;
 @group(0) @binding(1) var<storage, read> tris: array<Tri>;
-@group(0) @binding(2) var<storage, read> materials: array<vec4f>;   // albedo rgb, opacity
+@group(0) @binding(2) var<storage, read> materials: array<Material>;
 @group(0) @binding(3) var<uniform> P: Params;
 @group(0) @binding(4) var<storage, read> texels: array<Texel>;
 @group(0) @binding(5) var<storage, read_write> out: array<vec4f>;
@@ -67,8 +69,8 @@ fn sky(d: vec3f) -> vec3f {
 
 // does the ray pass a triangle of this material (leaves: only part of the light is stopped)?
 fn stops(tri: u32, ray: u32) -> bool {
-  let op = materials[bitcast<u32>(tris[tri].v0.w)].w;
-  return op >= 1.0 || rand(tri * 9781u, ray) < op;
+  let op = materials[bitcast<u32>(tris[tri].v0.w)].diffuse_opacity.w;
+  return op >= 1.0 || rand(bitcast<u32>(tris[tri].e2.w), ray) < op;
 }
 
 fn box(o: vec3f, inv: vec3f, mn: vec3f, mx: vec3f, tmax: f32) -> f32 {
@@ -132,7 +134,7 @@ fn trace(o: vec3f, d: vec3f, tmax: f32, any: bool, ray: u32) -> Hit {
 // the light a ray's hit sends back towards it: the surface's albedo over pi times what reaches it
 fn bounced(o: vec3f, d: vec3f, h: Hit) -> vec3f {
   let tr = tris[h.tri];
-  let albedo = materials[bitcast<u32>(tr.v0.w)].rgb;
+  let material = materials[bitcast<u32>(tr.v0.w)];
   let c = bitcast<u32>(tr.e1.w);
   var e = P.fallback.rgb;
   if (c != NONE) {
@@ -144,7 +146,7 @@ fn bounced(o: vec3f, d: vec3f, h: Hit) -> vec3f {
     let l = light[u32(iy) * P.atlas.x + u32(ix)];
     if (l.w > 0.5) { e = l.rgb; }
   }
-  return albedo / PI * e;
+  return material.emission.rgb + material.diffuse_opacity.rgb / PI * e;
 }
 
 // the sample points across a texel tried when its centre is inside a solid (index 1 to 8): its
@@ -173,7 +175,7 @@ fn direct(@builtin(global_invocation_id) gid: vec3u) {
   if (i >= P.counts.w) { return; }
   let tx = texels[i];
   let n = tx.normal.xyz;
-  let key = (P.atlas.z + i) * 7919u;
+  let key = bitcast<u32>(tx.dx.w) * 7919u;
   let g = P.counts.x;
   let sun = P.sun_dir.xyz;
   let sf = frame(sun);
@@ -193,7 +195,7 @@ fn direct(@builtin(global_invocation_id) gid: vec3u) {
       if (!inside(p + lift, n, key + q * 31u)) {
         at = p;
         pick = q;
-        span = 0.4;
+        span = 1.0 - 2.0 * max(abs(c.x), abs(c.y));
         break;
       }
     }
@@ -249,24 +251,53 @@ fn gather(@builtin(global_invocation_id) gid: vec3u) {
   let tx = texels[i];
   let n = tx.normal.xyz;
   let f = frame(n);
-  let key = (P.atlas.z + i) * 7919u;
+  let key = bitcast<u32>(tx.dx.w) * 7919u;
   let rays = P.counts.z;
   let s1 = rand(key, 11u);
   let s2 = rand(key, 13u);
   var sum = vec3f(0.0);
-  var back = 0.0;
+  var escaped = 0.0;
   for (var r = 0u; r < rays; r++) {
     // across the texel, so the bounced light is the texel's, not its centre's
     let j = vec2f(rand(key + r, 19u), rand(key + r, 23u)) - 0.5;
     let o = tx.pos.xyz + tx.dx.xyz * j.x + tx.dy.xyz * j.y + n * P.reach.z;
     let d = cosine(fract((f32(r) + 0.5) / f32(rays) + s1), fract(radical(r) + s2), f);
     let h = trace(o, d, P.reach.y, false, key + r + 4000u);
-    if (h.tri == NONE) { sum += sky(d); continue; }
-    if (h.back) { back += 1.0; continue; }
+    if (h.tri == NONE) { escaped += 1.0; sum += sky(d); continue; }
+    if (h.back) { continue; }
     sum += bounced(o, d, h);
   }
   // cosine-weighted: irradiance is pi times the mean radiance
-  out[i] = vec4f(sum * PI / f32(rays), back / f32(rays));
+  out[i] = vec4f(sum * PI / f32(rays), escaped / f32(rays));
+}
+
+@compute @workgroup_size(64)
+fn lamp(@builtin(global_invocation_id) gid: vec3u) {
+  let i = gid.x + gid.y * 65535u * 64u;
+  if (i >= P.counts.w) { return; }
+  let tx = texels[i];
+  let n = tx.normal.xyz;
+  let o = tx.pos.xyz + n * P.reach.z;
+  var total = 0.0;
+  for (var k = 0u; k < 4u; k++) {
+    let delta = tx.dx.xyz + tx.dy.xyz * ((f32(k) + 0.5) * 0.25 - 0.5) - o;
+    let dist = length(delta);
+    if (dist >= tx.dx.w || dist <= 0.001) { continue; }
+    let d = delta / dist;
+    let cosine = select(dot(n, d), 1.0, tx.pos.w == 0.0) * d.y;
+    if (d.y <= 0.0 || cosine <= 0.0) { continue; }
+    if (trace(o, d, dist, true, bitcast<u32>(tx.normal.w) + k).tri != NONE) { continue; }
+    let u = dist / tx.dx.w;
+    let fade = 1.0 - u*u*u*u;
+    total += cosine * fade * fade / max(0.25, dist*dist);
+  }
+  out[i] = vec4f(total * 0.25, 0.0, 0.0, 0.0);
+}
+
+fn clearance(o: vec3f, axis: vec3f, step: f32, key: u32) -> u32 {
+  let h = trace(o, axis, step, false, key);
+  if (h.tri == NONE) { return 0u; }
+  return 1u + min(13u, u32(h.t / step * 14.0));
 }
 
 @compute @workgroup_size(64)
@@ -319,6 +350,14 @@ fn volume(@builtin(global_invocation_id) gid: vec3u) {
   let base = i * 4u;
   out[base] = vec4f(l0 * w, sun / f32(g * g));
   out[base + 1u] = vec4f(l1x * w, back / f32(rays));
-  out[base + 2u] = vec4f(l1y * w, 0.0);
+  var limits = 0u;
+  for (var a = 0u; a < 3u; a++) {
+    var axis = vec3f(0.0);
+    axis[a] = 1.0;
+    let pos = clearance(o, axis, probe.pos.w, key + 10000u + a);
+    let neg = clearance(o, -axis, probe.pos.w, key + 10003u + a);
+    limits |= (pos | (neg << 4u)) << (8u * a);
+  }
+  out[base + 2u] = vec4f(l1y * w, f32(limits));
   out[base + 3u] = vec4f(l1z * w, 0.0);
 }

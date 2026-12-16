@@ -38,6 +38,7 @@ impl Texel {
 /// The tile's texels, row by row in its own rectangle (`tile.w` x `tile.h`).
 pub fn rasterize(scene: &Scene, layout: &Layout, tile: &Tile) -> Vec<Texel> {
     let (w, h) = (tile.w as i32, tile.h as i32);
+    let seed = (tile.key.0 as u32).wrapping_mul(0x9e3779b9) ^ (tile.key.1 as u32).wrapping_mul(0x85ebca6b);
     let mut out = vec![Texel::default(); (w * h) as usize];
     // first every texel whose centre a triangle covers; then, conservatively, every texel a triangle
     // only touches (faces thinner or smaller than a texel: a sheet's folds, a bag's facets, a plank's
@@ -63,6 +64,11 @@ pub fn rasterize(scene: &Scene, layout: &Layout, tile: &Tile) -> Vec<Texel> {
                 let (l1, l2, l3) = bary(q);
                 pa * l1 + pb * l2 + pc * l3
             };
+            let slopes = [
+                (ub.y - uc.y).abs() + (uc.x - ub.x).abs(),
+                (uc.y - ua.y).abs() + (ua.x - uc.x).abs(),
+                (ua.y - ub.y).abs() + (ub.x - ua.x).abs(),
+            ].map(|v| v / det.abs());
             let n = face_normal(pos, t);
             let o = at(Vec2::ZERO);
             let (dx, dy) = (at(Vec2::X) - o, at(Vec2::Y) - o);
@@ -84,11 +90,18 @@ pub fn rasterize(scene: &Scene, layout: &Layout, tile: &Tile) -> Vec<Texel> {
                     if !conservative && (l1 < -1e-4 || l2 < -1e-4 || l3 < -1e-4) {
                         continue;
                     }
-                    let p = at(q);
+                    let weights = [l1, l2, l3];
+                    let inset = slopes.map(|s| (s * 0.01).min(0.1));
+                    let weights: [f32; 3] = std::array::from_fn(|j| weights[j].max(inset[j]));
+                    let total = weights.iter().sum::<f32>();
+                    let [a, b, c] = weights.map(|v| v / total);
+                    let p = pa * a + pb * b + pc * c;
+                    let span = [a, b, c].into_iter().zip(slopes).fold(1.0f32, |s, (v, slope)| s.min(2.0 * v / slope));
+                    let (dx, dy) = (dx * span, dy * span);
                     out[i] = Texel {
                         pos: [p.x, p.y, p.z, 1.0],
                         normal: [n.x, n.y, n.z, f32::from_bits(ci)],
-                        dx: [dx.x, dx.y, dx.z, 0.0],
+                        dx: [dx.x, dx.y, dx.z, f32::from_bits(seed ^ i as u32)],
                         dy: [dy.x, dy.y, dy.z, 0.0],
                     };
                 }

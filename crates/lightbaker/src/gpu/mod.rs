@@ -10,6 +10,13 @@ use crate::raster::Texel;
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, Pod, Zeroable)]
+pub struct GpuMaterial {
+    pub diffuse_opacity: [f32; 4],
+    pub emission: [f32; 4],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, Pod, Zeroable)]
 pub struct Params {
     pub sun_dir: [f32; 4],
     pub sun_irr: [f32; 4],
@@ -26,18 +33,21 @@ pub struct Params {
 pub enum Pass {
     /// per texel: soft sun, hard sun bits, occlusion, back faces
     Direct,
-    /// per texel: irradiance rgb, back faces
+    /// per texel: irradiance rgb, sky visibility
     Gather,
     /// per probe, four values: L1 coefficients (rgb) and the sun, back faces
     Volume,
+    Lamp,
 }
 
 impl Pass {
+    const ALL: [Self; 4] = [Self::Direct, Self::Gather, Self::Volume, Self::Lamp];
     fn entry(self) -> &'static str {
         match self {
             Pass::Direct => "direct",
             Pass::Gather => "gather",
             Pass::Volume => "volume",
+            Pass::Lamp => "lamp",
         }
     }
     /// results an item writes
@@ -47,7 +57,7 @@ impl Pass {
     /// items a dispatch: the costlier the item, the fewer
     fn batch(self) -> usize {
         match self {
-            Pass::Direct => 65536,
+            Pass::Direct | Pass::Lamp => 65536,
             Pass::Gather => 16384,
             Pass::Volume => 8192,
         }
@@ -58,7 +68,7 @@ pub struct Gpu {
     device: wgpu::Device,
     queue: wgpu::Queue,
     layout: wgpu::BindGroupLayout,
-    pipelines: [wgpu::ComputePipeline; 3],
+    pipelines: [wgpu::ComputePipeline; Pass::ALL.len()],
     pub adapter: String,
 }
 
@@ -122,11 +132,11 @@ impl Gpu {
                 cache: None,
             })
         };
-        let pipelines = [pipeline("direct"), pipeline("gather"), pipeline("volume")];
+        let pipelines = Pass::ALL.map(|pass| pipeline(pass.entry()));
         Ok(Gpu { device, queue, layout, pipelines, adapter: format!("{} ({:?})", info.name, info.backend) })
     }
 
-    pub fn scene(&self, bvh: &Bvh, materials: &[[f32; 4]], charts: &[[[f32; 4]; 2]]) -> SceneBuffers {
+    pub fn scene(&self, bvh: &Bvh, materials: &[GpuMaterial], charts: &[[[f32; 4]; 2]]) -> SceneBuffers {
         SceneBuffers {
             nodes: self.storage("nodes", bytemuck::cast_slice(&bvh.nodes)),
             tris: self.storage("tris", bytemuck::cast_slice(&bvh.tris)),
@@ -151,7 +161,6 @@ impl Gpu {
             let n = pass.batch().min(items - first);
             let mut p = params;
             p.counts[3] = n as u32;
-            p.atlas[2] = first as u32;
             let uniform = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("params"), contents: bytemuck::bytes_of(&p), usage: wgpu::BufferUsages::UNIFORM });
             let size = (n * pass.width() * 16) as u64;
             let result = self.device.create_buffer(&wgpu::BufferDescriptor { label: Some("out"), size, usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC, mapped_at_creation: false });

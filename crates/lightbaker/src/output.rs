@@ -11,7 +11,7 @@
 //! - `triangleCharts`: raw-deflated u32, every mesh's triangles in scene order: its chart (u32::MAX: none)
 //! - `volume`: raw-deflated bytes, 16 a probe (x fastest, then z, then y): L0 rgb as `scale` times the
 //!   square of byte / 255, the sun's visibility (byte / 255), then L1 x rgb, y rgb, z rgb each as a share
-//!   of its channel's L0 times sqrt 3 (byte / 255 * 2 - 1), three bytes unused (radiance, L1 spherical
+//!   of its channel's L0 times sqrt 3 (byte / 255 * 2 - 1), three clearance bytes (radiance, L1 spherical
 //!   harmonics, linear RGB)
 
 use std::io::Write;
@@ -43,7 +43,10 @@ pub const BAKE_VERSION: u32 = 1;
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Header {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub lamps: Vec<(String, usize)>,
     pub baker: String,
+    pub revision: u32,
     /// the scene file's blake3
     pub scene: String,
     pub user: serde_json::Value,
@@ -108,12 +111,26 @@ pub fn write(scene: &Scene, bake: &Bake) -> Result<Vec<u8>> {
         ("charts", deflate(bytemuck::cast_slice(&charts))?),
         ("triangleCharts", deflate(bytemuck::cast_slice(&tri))?),
         ("validity", deflate(&bake.validity)?),
+        ("skyVisibility", deflate(&bake.sky_visibility)?),
     ];
     let scale = bake.volume.as_ref().map_or(1.0, |v| v.probes.iter().flat_map(|p| p[0][..3].iter().copied()).fold(1e-6f32, f32::max));
     if let Some(v) = &bake.volume {
         chunks.push(("volume", deflate(&volume_bytes(&v.probes, scale))?));
     }
+    if !bake.lamp_layers.is_empty() {
+        let mut words = Vec::new();
+        for layer in &bake.lamp_layers {
+            let mut last = 0;
+            for &[pixel, rgb] in layer {
+                words.extend([pixel - last, rgb]);
+                last = pixel;
+            }
+        }
+        chunks.push(("lamps", deflate(bytemuck::cast_slice(&words))?));
+    }
     let mut header = Header {
+        lamps: scene.header.lamps.iter().zip(&bake.lamp_layers).map(|(lamp, layer)| (lamp.id.clone(), layer.len())).collect(),
+        revision: crate::deps::BAKER_VERSION,
         baker: format!("lightbaker {}", env!("CARGO_PKG_VERSION")),
         scene: scene.hash.to_hex().to_string(),
         user: scene.header.user.clone(),
@@ -165,8 +182,8 @@ fn volume_bytes(probes: &[[[f32; 4]; 4]], scale: f32) -> Vec<u8> {
     let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
     let mut out = Vec::with_capacity(probes.len() * 16);
     for p in probes {
-        for c in 0..3 {
-            out.push(byte((p[0][c].max(0.0) / scale).sqrt()));
+        for &value in &p[0][..3] {
+            out.push(byte((value.max(0.0) / scale).sqrt()));
         }
         out.push(byte(p[0][3]));
         for axis in 1..4 {
@@ -175,7 +192,7 @@ fn volume_bytes(probes: &[[[f32; 4]; 4]], scale: f32) -> Vec<u8> {
                 out.push(byte(r * 0.5 + 0.5));
             }
         }
-        out.extend_from_slice(&[0; 3]);
+        out.extend_from_slice(&(p[2][3] as u32).to_le_bytes()[..3]);
     }
     out
 }

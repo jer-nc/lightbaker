@@ -67,7 +67,7 @@ impl Bvh {
                     tri: Tri {
                         v0: [a.x, a.y, a.z, f32::from_bits(m.material)],
                         e1: [e1.x, e1.y, e1.z, f32::from_bits(chart(mi, t))],
-                        e2: [e2.x, e2.y, e2.z, 0.0],
+                        e2: [e2.x, e2.y, e2.z, f32::from_bits((mi as u32).wrapping_mul(7919) ^ (t as u32).wrapping_mul(9781))],
                     },
                 });
             }

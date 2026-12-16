@@ -16,8 +16,9 @@ impl Surface<'_> {
     }
 }
 
-/// Gaussian-weighted mean of the valid texels round each one on the same surface (`valid[i]`).
-pub fn smooth<const N: usize>(s: &Surface, v: &[[f32; N]], valid: &[bool], r: usize) -> Vec<[f32; N]> {
+/// Smooth sparse samples only across a continuous receiver. A missing sample on the
+/// downscaled grid is fine, an invalid receiver underneath a wall is a barrier.
+pub fn smooth<const N: usize>(s: &Surface, v: &[[f32; N]], valid: &[bool], surface: &[bool], r: usize) -> Vec<[f32; N]> {
     let mut out = v.to_vec();
     if r == 0 {
         return out;
@@ -34,6 +35,14 @@ pub fn smooth<const N: usize>(s: &Surface, v: &[[f32; N]], valid: &[bool], r: us
                 for xx in x.saturating_sub(r)..(x + r + 1).min(s.w) {
                     let j = yy * s.w + xx;
                     if !valid[j] || !s.same(i, j) {
+                        continue;
+                    }
+                    let steps = xx.abs_diff(x).max(yy.abs_diff(y));
+                    if (1..steps).any(|k| {
+                        let between = |a: usize, b: usize| (a * (steps - k) + b * k + steps / 2) / steps;
+                        let mid = between(y, yy) * s.w + between(x, xx);
+                        !surface[mid] || !s.same(i, mid)
+                    }) {
                         continue;
                     }
                     let (dx, dy) = (xx as f32 - x as f32, yy as f32 - y as f32);
@@ -138,4 +147,20 @@ pub fn sun_field(s: &Surface, hard: &[u32], covered: &[bool], g: usize, radius: 
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sparse_gather_crosses_unsampled_texels_but_stops_at_walls() {
+        let surface = Surface { w: 5, h: 1, chart: &[1; 5], normal: &[[0., 1., 0.]; 5] };
+        let light = [[1.], [0.], [0.], [0.], [0.]];
+        let samples = [true, false, false, false, true];
+        let open = smooth(&surface, &light, &samples, &[true; 5], 4);
+        assert!(open[4][0] > 0.);
+        let closed = smooth(&surface, &light, &samples, &[true, true, false, true, true], 4);
+        assert_eq!(closed, light);
+    }
 }

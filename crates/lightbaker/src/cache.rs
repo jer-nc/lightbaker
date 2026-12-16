@@ -55,8 +55,12 @@ impl<'a> Unpack<'a> {
     }
     pub fn take<T: Pod>(&mut self) -> Option<Vec<T>> {
         let n = u64::from_le_bytes(self.0.get(..8)?.try_into().ok()?) as usize;
-        let b = self.0.get(8..8 + n)?;
-        self.0 = &self.0[8 + n..];
+        let end = 8usize.checked_add(n)?;
+        if !n.is_multiple_of(std::mem::size_of::<T>()) {
+            return None;
+        }
+        let b = self.0.get(8..end)?;
+        self.0 = &self.0[end..];
         Some(bytemuck::pod_collect_to_vec(b))
     }
 }

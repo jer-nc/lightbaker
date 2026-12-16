@@ -17,6 +17,8 @@ pub type Rgb = [f32; 3];
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SceneHeader {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lamps: Vec<Lamp>,
     pub sun: Sun,
     pub sky: Sky,
     pub materials: Vec<Material>,
@@ -29,6 +31,16 @@ pub struct SceneHeader {
     /// anything the engine wants back with the result, copied untouched (its own geometry hash, say)
     #[serde(default)]
     pub user: serde_json::Value,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Lamp {
+    pub id: String,
+    pub position: [f32; 3],
+    pub axis: [f32; 3],
+    pub range: f32,
+    pub intensity: Rgb,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -57,6 +69,8 @@ pub struct Material {
     pub name: String,
     /// diffuse reflectance (linear RGB): the colour bounced light takes from it
     pub albedo: Rgb,
+    #[serde(default)]
+    pub emission: Rgb,
     /// laid out in the lightmap and baked
     pub receives: bool,
     /// blocks light (the sun's, the sky's, bounces)
@@ -150,7 +164,7 @@ impl Scene {
             let n = m.triangles as usize * 9 * 4;
             let raw = bytes.get(at..at + n).with_context(|| format!("mesh {}: positions cut short", m.name))?;
             let floats: &[f32] = bytemuck::try_cast_slice(raw).map_err(|e| anyhow::anyhow!("mesh {}: {e:?}", m.name))?;
-            positions.push(floats.chunks_exact(3).map(|p| Vec3::new(p[0], p[1], p[2])).collect());
+            positions.push(floats.as_chunks::<3>().0.iter().copied().map(Vec3::from_array).collect());
             at = align4(at + n);
         }
         if at != bytes.len() {
@@ -187,15 +201,25 @@ impl Scene {
 
 impl SceneHeader {
     fn validate(&self) -> Result<()> {
+        let mut ids = std::collections::HashSet::new();
+        for l in &self.lamps {
+            ensure!(!l.id.is_empty() && ids.insert(&l.id), "empty or duplicate lamp id {}", l.id);
+            ensure!(l.range.is_finite() && l.range > 0.0 && l.position.iter().chain(&l.axis).all(|n| n.is_finite())
+                && l.intensity.iter().all(|n| n.is_finite() && *n >= 0.0), "invalid lamp {}", l.id);
+        }
+        for material in &self.materials {
+            ensure!(material.emission.iter().all(|v| v.is_finite() && *v >= 0.0), "invalid emission on {}", material.name);
+            ensure!(material.casts || material.emission == [0.0; 3], "emitter {} must participate in ray tracing", material.name);
+        }
         let l = &self.lightmap;
         ensure!(l.texels_per_meter > 0.0 && l.tile_size > 0.0, "lightmap: texelsPerMeter and tileSize must be positive");
-        ensure!(l.atlas_width >= 64 && l.atlas_width % 4 == 0, "lightmap: atlasWidth must be a multiple of 4, at least 64");
+        ensure!(l.atlas_width >= 64 && l.atlas_width.is_multiple_of(4), "lightmap: atlasWidth must be a multiple of 4, at least 64");
         ensure!(matches!(l.indirect_downscale, 1 | 2 | 4), "lightmap: indirectDownscale 1, 2 or 4 (the tiles' grid)");
         let s = (self.bake.sun_samples as f32).sqrt() as u32;
         ensure!(s * s == self.bake.sun_samples && s >= 1, "bake: sunSamples must be a square number");
         ensure!(self.bake.ao_rays >= 1 && self.bake.gi_rays >= 1, "bake: aoRays and giRays at least one");
         if let Some(v) = &self.volume {
-            ensure!(v.step > 0.0 && (0..3).all(|i| v.max[i] >= v.min[i]), "volume: bad bounds or step");
+            ensure!(v.rays > 0 && v.step > 0.0 && (0..3).all(|i| v.max[i] >= v.min[i]), "volume: bad bounds, step or ray count");
         }
         Ok(())
     }
